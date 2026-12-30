@@ -38,7 +38,7 @@ Bitwig UI alone.
 
 ## Architecture
 
-Three files under `src/main/java/com/buchla/launchpadseq/`:
+Four files under `src/main/java/com/buchla/launchpadseq/`:
 
 - **`LaunchpadSeqExtensionDefinition`** - `ControllerExtensionDefinition` boilerplate: extension
   metadata, MIDI port auto-detection names, and instantiates `LaunchpadSeqExtension`. Registered via
@@ -51,6 +51,10 @@ Three files under `src/main/java/com/buchla/launchpadseq/`:
 - **`ColorLookup`** - named palette-index constants and an RGB-to-nearest-palette-index matcher
   (ported from Bitwig's own bundled Launchpad script's colour-matching algorithm, since Bitwig
   doesn't expose it as a library call).
+- **`TdsSessionLink`** - tells the TDS-8 Remotes script/extension (`../tds8-bitwig-clips`) when the
+  Session page is active and which scene is at the top of its grid, over OSC
+  (`/launchpad/session <active> <first scene>`, UDP 8004), so the TDS-8 displays can show the
+  selected track's clip names for the same 8 scenes. The receiver is in that repo; keep both in step.
 - **`LaunchpadSeqExtension`** - everything else: the `ControllerExtension` lifecycle (`init`/
   `flush`/`exit`), the grid-to-clip mapping, all input handling, and all LED rendering. This is a
   single class by design (state is small enough that splitting it up would mostly add indirection);

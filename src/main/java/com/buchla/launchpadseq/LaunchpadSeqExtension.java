@@ -289,6 +289,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     // single-row row-7 launcher above (cursorTrack/slotBank), which stays User-page-only.
     private TrackBank sessionTrackBank;
     private SceneBank sessionSceneBank;
+    private TdsSessionLink tdsSessionLink; // tells the TDS-8 displays about this page and its scroll position
     private final Track[] sessionTracks = new Track[8];
     private final ClipLauncherSlot[][] sessionSlots = new ClipLauncherSlot[8][8]; // [trackIndex][sceneIndex]
 
@@ -436,6 +437,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
 
         sessionTrackBank = host.createMainTrackBank(8, 0, 8);
         sessionSceneBank = sessionTrackBank.sceneBank();
+        tdsSessionLink = new TdsSessionLink(host);
+        sessionSceneBank.scrollPosition().addValueObserver(tdsSessionLink::setFirstScene);
         sessionSceneBank.canScrollBackwards().markInterested();
         sessionSceneBank.canScrollForwards().markInterested();
         sessionSceneBank.canScrollBackwards().addValueObserver(v -> host.requestFlush());
@@ -509,6 +512,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
 
     @Override
     public void exit() {
+        tdsSessionLink.stop();
         // Leave Programmer mode explicitly first; the device stays stuck in it otherwise.
         midiOut.sendSysex(LpProtocol.selectLayout(LpProtocol.LAYOUT_SESSION));
         midiOut.sendSysex(LpProtocol.dawMode(false));
@@ -1360,6 +1364,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         currentPage = page;
         setHardwareNotesEnabled(page != Page.USER);
         updateLauncherFeedback();
+        tdsSessionLink.setActive(page == Page.SESSION);
         switch (page) {
             case USER -> selectProgrammerLayout();
             case SESSION -> {

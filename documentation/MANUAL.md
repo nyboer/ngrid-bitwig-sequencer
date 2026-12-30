@@ -71,6 +71,11 @@ Bitwig's clip launcher draws a box around the tracks and scenes the grid current
 Playing clips pulse in their own color and queued clips flash white. Press **User** (lit green while the
 sequencer is active) to return to the sequencer.
 
+If you use a TDS-8 display strip with **TDS-8 Remotes** (tds8-bitwig-clips), it shows the selected
+track's clip names while the Session page is active: display 1 is the grid's top row, display 8 the
+bottom row, and the names follow as you scroll. Settings: **TDS-8 Remotes -> Send Session view to
+TDS-8** and **OSC port** (8004, the same as the TDS-8 controller's listen port).
+
 ## Step toggles (rows 6 to 3)
 
 Rows 6 to 3 show step toggles for the current page, 8 steps per row: steps 1-32 or 33-64.
