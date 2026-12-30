@@ -61,14 +61,12 @@ Three files under `src/main/java/com/buchla/launchpadseq/`:
 
 ## Non-obvious things worth knowing before changing anything
 
-- **The device is driven in DAW mode + Session layout, not Programmer mode.** Programmer mode is
-  the obvious/documented way to fully own the grid, but its LED SysEx (arbitrary RGB) only works in
-  Programmer mode or a Lighting Custom Mode - it silently does nothing in Session/DAW mode. Session
-  mode uses the *same* grid note/CC numbering as Programmer mode, but LEDs are set with plain
-  Note-On messages (channel 1, velocity = a palette index 0-127, not RGB) - see `ColorLookup`. This
-  is also why Bitwig's own bundled Launchpad scripts use DAW mode: it's the documented preferred
-  approach and leaves the device's other MIDI port free. Don't reach for the RGB SysEx path again
-  without switching layouts.
+- **The device layout depends on the page** (`enterPage`). Session page: DAW mode + Session layout
+  (0), LEDs and presses on the DAW port (port 0). User page: Programmer mode (layout 0x7F), LEDs and
+  presses on the MIDI port (port 1). Both use the same grid note/CC numbering and the same palette
+  LED messages (note/CC on channel 1 = static, 2 = flashing, 3 = pulsing; velocity = palette index -
+  see `ColorLookup`). All SysEx goes to the DAW port. RGB LED SysEx works only in Programmer mode or a
+  Lighting Custom Mode.
 - **Grid pad note numbers**: `11 + col + 10*row`, row 0 = bottom, col 0 = left (`LpProtocol.gridNote`).
   Top control row (Up/Down/Left/Right/Session/Drums/Keys/User) is CC 91-98. Session/Drums/Keys/User
   (95-98) switch the extension's own software `Page` (see below) and reliably deliver CC presses in
@@ -79,45 +77,26 @@ Three files under `src/main/java/com/buchla/launchpadseq/`:
   Column" - a 9th column past the 8x8 grid - is CC `19 + 10*row`, one button per row, User-page-only.
   `LpProtocol.modifierColumnCC` is the formula; don't hardcode these numbers elsewhere.
 - **Four-page model**: the device's Session/Drums/Keys/User buttons (CC95-98) select one of four
-  independent pages (`LaunchpadSeqExtension.Page`, `setPage`) - User (the sequencer described
+  independent pages (`LaunchpadSeqExtension.Page`, `enterPage`) - User (the sequencer described
   elsewhere in this doc) is the only page the rest of this doc's grid-layout description applies to.
   Session is a full 8x8 clip/scene launcher (`onSessionPad`, `renderSessionGrid`, backed by a
   separate `sessionTrackBank`/`sessionSceneBank` - unrelated to the sequencer's own single-row row-7
-  launcher, which is still User-page-only). Session and User are both confirmed working on real
-  hardware.
-  - **User needed a SysEx fix, re-sent on *every* press, not just page changes**: it was completely
-    inert (no LEDs, no input) until the DAW-mode-enable + layout-select SysEx got re-sent on entering
-    SESSION or USER. The physical User button is Novation's "Custom Mode" (`LpMode.CUSTOM` in
-    Bitwig's own bundled script) - the same "Lighting Custom Mode" noted above as requiring RGB SysEx
-    instead of Note-On palette; pressing it evidently switches the device's firmware into that
-    protocol, and re-asserting DAW mode + layout 0 pulls it back out. This re-assertion
-    (`reassertGridProtocol`) is deliberately a *separate* method from `setPage`, called unconditionally
-    on every Session/User press from `handleControl` - `setPage` itself still early-returns when the
-    software page hasn't changed (to skip a redundant repaint), but the physical button press needs
-    correcting even when press #2 in a row doesn't change `currentPage` at all. Confirmed via hardware
-    testing: gating the SysEx behind "only on an actual page change" (the first version of this fix)
-    left a second consecutive User press dark with notes leaking to `hardwareNoteInput`'s track,
-    identical to the original bug, because the device's firmware re-enters Custom Mode on every press
-    of the physical button, not just the first.
-  - **The four page buttons' own LEDs (CC95-98) cannot be driven by software at all while the
-    device's layout register is 0 ("Session") - confirmed dead end, don't try again.** They were
-    originally assumed just "unreliable" (the device's own autonomous indicator could show the wrong
-    button lit after a page switch) and, later, the object of a losing *timing* race (a delayed
-    follow-up repaint measurably lit the User LED, confirmed via hardware testing, but Session then
-    visibly replaced it moments later; a `pageButtonHeartbeat` re-fighting that every 250ms forever
-    was tried next). Both were wrong models. The actual, hardware-confirmed cause: with the
-    extension fully disconnected (so no port contention from two senders), sending this class's own
-    startup SysEx (`dawMode(true)` + `selectLayout(0)`) by hand and then CC95-98 directly produced
-    **zero LED change under any circumstances** - not a delayed loss, no response at all. Layout 0
-    is Novation's own name for "Session," and `selectLayout(0)` is required for User's own grid to
-    work at all (see above) - so as long as this class uses layout 0 for anything, these four LEDs
-    are simply firmware-owned and always show the device's native Session indicator, regardless of
-    which page is actually active in software. All the CC-override code for these four
-    (`pageButtonColor`, the per-flush override, `pageButtonHeartbeat`) was removed as confirmed dead
-    weight - `flush()` no longer touches CC95-98 at all. If a future change wants an actual working
-    page indicator, it needs a different LED entirely (e.g. a grid pad or the unused CC99 corner
-    button), not these four - re-attempting CC95-98 control without new evidence a layout other than
-    0 changes this is exactly the kind of guess this note exists to head off.
+  launcher, which is still User-page-only). Session and User (including its Programmer
+  mode and green page button) are both confirmed working on real hardware.
+  - **Layout SysEx is re-sent on *every* Session/User press, not just page changes.** Outside
+    Programmer mode the firmware switches layout by itself on each physical press (User enters its
+    own "Custom mode 3"). Confirmed on hardware: gating the SysEx behind an actual page change left a
+    second consecutive User press dark, with notes leaking to `hardwareNoteInput`'s track.
+  - **User runs in Programmer mode so that its page button can light.** Novation's manual says the
+    Session/Drums/Keys/User LEDs (CC95-98) are "not available for control by the DAW" in Session
+    layout, which matches hardware testing (zero response; timing tricks and heartbeats don't help).
+    Programmer mode gives them to the host, so `flushUserPage` lights all four. Consequences: the
+    firmware no longer changes layout by itself when leaving User, so `enterPage` selects the
+    Drums/Keys layouts (4/5); User-page pads arrive on port 1 as notes, so
+    `onPageButton` switches on button *release* so the device never changes layout mid-press
+    (switching on press left User dark every other time on real hardware); `onSysex` reads the
+    layout back and retries; `setHardwareNotesEnabled(false)` filters them out of the track; and `exit()` must leave
+    Programmer mode explicitly.
   - **Drums/Keys note traffic arrives on a second, separate MIDI port**, not the "DAW" port
     (`getMidiInPort(0)`) everything else in this class talks to. Confirmed both by hardware testing
     (no console output at all from a temporary trace on port 0 while pressing Drums/Keys pads, ruling
@@ -129,10 +108,9 @@ Three files under `src/main/java/com/buchla/launchpadseq/`:
     registered on `getMidiInPort(1)` with Bitwig's own plain wildcard masks
     (`"8?????","9?????","A?????","D?????"`) - safe to use unmodified since this port is structurally
     separate from the grid/session port, unlike an earlier (reverted) attempt at channel-0 exclusion
-    on port 0, which was solving a problem that didn't exist there. No code-side note handling is
-    needed for Drums/Keys at all - traffic on port 1 never reaches `onMidi`, and Bitwig's own
-    host-level routing handles delivering it to whatever track the user assigns as that NoteInput's
-    input.
+    on port 0, which was solving a problem that didn't exist there. No code-side note
+    handling is needed for Drums/Keys: `onMidiPortMidi` ignores port 1 except on the User page, and
+    Bitwig's host-level routing delivers the notes to whatever track uses that NoteInput.
   - **Correction to earlier work**: an early version of this fix assumed Drums arrives on MIDI
     channel 8, based on reading `launchpadmini3/layers/DrumLayer.java` in
     `/Users/peternyboer/Documents/GitHub/bitwig-extensions` - that file turned out to belong to
@@ -151,11 +129,15 @@ Three files under `src/main/java/com/buchla/launchpadseq/`:
   throws on any deprecated API call by default, which kills `init()`. `numScenes` also isn't
   optional in practice: passing 0 makes `clipLauncherSlotBank()` return null (already hit this once).
 - **Grid layout is currently** (User page only - see "Four-page model" above): row 7 (top) = clip
-  launcher slots; rows 6/5 = the 16 step toggles;
-  row 4/3 = a one-octave piano (black/white keys, columns 0 and 7 of row 4 repurposed as octave
-  shift); rows 2/1/0 = modifier rows whose function depends on the Modifier Column mode (Note Ops:
-  recurrence/chance/length; Note Expressions: timbre/pressure/velocity; a third mode is reserved and
-  currently does nothing). Check the class doc comment for anything more specific than this -
+  launcher slots; rows 6/5/4/3 = the 32 step toggles (8 per row); rows 2/1/0 are shared
+  (`modifierRowsActive`): normally row 2/1 = a one-octave piano (black/white keys, columns 0 and 7
+  of row 2 repurposed as octave shift) with row 0 dark, and CC39/29 = piano-mode buttons; while a
+  step or clip pad is held (and no piano key is), rows 2/1/0 become modifier rows whose function
+  depends on the Modifier Column mode (Note Ops: recurrence/chance/length; Note Expressions:
+  timbre/pressure/velocity; a third mode is reserved and currently does nothing), and CC39/29/19
+  become those mode buttons. CC59/49 (next to rows 4/3) shift notes left/right with wraparound
+  (`shiftNotes`, via a second 64-step-wide cursor clip, `shiftClip`, so whole-clip shifts reach
+  both pages). Check the class doc comment for anything more specific than this -
   row/mode assignments are exactly the kind of thing that drifts from a summary like this one.
 - **Step "hold" is a tap/hold state machine, not a plain toggle-on-press.** A step pad's on/off
   toggle fires on *release*, and only if the release was quick (under `TAP_THRESHOLD_MS`) *and*

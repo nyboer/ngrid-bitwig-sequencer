@@ -26,21 +26,27 @@ In Bitwig’s settings/controllers, add a Novation Launchpad Mini MK3 controller
 | 7 (top) | **Clip launcher** - 8 clip slots for the currently selected track |
 | 6 | **Step toggle**, steps 1-8 |
 | 5 | **Step toggle**, steps 9-16 |
-| 4 | **Piano, black keys** (one octave); columns 1 and 8 are octave shift, not notes |
-| 3 | **Piano, white keys** (one octave) |
-| 2 | **Modifier row** - top |
-| 1 | **Modifier row** - middle |
-| 0 (bottom) | **Modifier row** - bottom |
+| 4 | **Step toggle**, steps 17-24 |
+| 3 | **Step toggle**, steps 25-32 |
+| 2 | **Piano, black keys** (one octave); columns 1 and 8 are octave shift, not notes - *or* **Modifier row** - top |
+| 1 | **Piano, white keys** (one octave) - *or* **Modifier row** - middle |
+| 0 (bottom) | *Dark* - *or* **Modifier row** - bottom |
 
-What the bottom three rows  actually control depends on the current **Modifier Column mode** (see
-below) - they're shared real estate between Note Ops and Note Expressions editing.
+The bottom three rows are shared between the piano and the modifier rows. Normally they show
+the piano. While you **hold a step** (or a clip pad), the piano disappears and all three rows
+become modifier rows for the held step; let go and the piano comes back. What the modifier
+rows control depends on the current **Modifier Column mode** (see below) - Note Ops or Note
+Expressions editing.
 
 ## Clip launcher (row 7)
 
 Press an empty pad to create and select a new one-bar clip. Press a pad that already
 has a clip to select and launch it.
 
-**Hold** a clip pad to set Note Operators and Expressions to apply Operator and Expression values to all notes in a clip. 
+**Hold** a clip pad to apply Note Operator and Expression values to many notes at once. Which
+notes depends on the view buttons (see "View buttons" below): with **page 1** or **page 2**
+selected, every note on that page; with **auto-follow** on, every note in the whole clip.
+Pressing or holding a clip pad never changes which page you're viewing.
 
 **Copy and paste clips** with the Up/Down buttons (top row, left of Session): hold **Up** and tap
 a clip pad to copy that clip (nothing happens if the pad is empty); hold **Down** and tap a clip
@@ -50,25 +56,37 @@ need to be held at the same time - copy, let go, then hold Down whenever you're 
 copies or pastes - it doesn't also select or launch the clip.
 
 Pads are colored the same way as the Session page's clip grid: the currently playing
-clip lights at full track color, clips with content that aren't playing show a dimmer
+clip pulses in its own color, clips with content that aren't playing show a steady, dimmer
 version of that color, an about-to-launch (queued) clip flashes white, and an empty
 slot is unlit. The sequencer always edits whichever clip is actually playing on the
 track, no matter how it was launched - clicking play with the mouse, launching it from
 the Launchpad's Session page, or triggering it over MIDI all pull the step view to that
 clip automatically.
 
-## Step toggles (rows 6 and 5)
+## Session page
 
-Row 6 and 5 show step toggles for the current page: steps 1-16 or 17-32. 
-By default a new clip is 16 steps, press the *page 2* button to extend a clip to 32 steps and view the second page.
+Press **Session** for an 8x8 clip launcher: columns are tracks, rows are scenes. Tap a pad to
+launch its clip; the arrow buttons scroll by one track or scene. While this page is active,
+Bitwig's clip launcher draws a box around the tracks and scenes the grid currently covers.
+Playing clips pulse in their own color and queued clips flash white. Press **User** (lit green while the
+sequencer is active) to return to the sequencer.
+
+## Step toggles (rows 6 to 3)
+
+Rows 6 to 3 show step toggles for the current page, 8 steps per row: steps 1-32 or 33-64.
+By default a new clip is 32 steps (2 bars); press the *page 2* button to extend a clip to 64 steps (4 bars) and view the second page.
 
 - **Tap** a step to toggle it. The step is
   cleared it if it has a note, or one is added at the last pitch you used.
 - **Hold** a piano key and press a step: adds/removes a note with that
-  pitch on that step.
-- **Hold** a step pad by itself: nothing happens immediately, but the bottom three rows  light up to
-  show that step's current modifiers: recurrence/chance/length or
-  timbre/pressure/velocity, depending on mode. With the pad held, you can edit the note modifies with the bottom buttons.
+  pitch on that step. The piano key has to go down first - holding a step first swaps the
+  piano out for the modifier rows. Let go of the piano key while still holding the step and
+  the modifier rows appear for that step.
+- **Hold** a step pad by itself: the piano is replaced by the modifier rows, showing
+  that step's current modifiers: recurrence/chance/length or timbre/pressure/velocity,
+  depending on mode. With the pad held, you can edit the note modifiers with the bottom
+  three rows, and switch between Note Ops and Note Expressions with the Modifier Column
+  buttons next to them.
 
 If a step holds a note longer than one step, the pads it sustains through light in a
 dimmer version of the clip's color. Tapping a dimmer "sustain" pad does nothing, and
@@ -77,9 +95,10 @@ on can be tapped or held to work with it.
 
 While a clip is playing, the step currently under the playhead lights white.
 
-## Piano (rows 4 and 3)
+## Piano (rows 2 and 1)
 
-Below the steps is a one octave piano keyboard. Row 4 is the black keys, row 3 is the white keys. 
+At the bottom of the grid is a one octave piano keyboard. Row 2 is the black keys, row 1 is the
+white keys. It's hidden while a step or clip pad is held (the modifier rows take its place). 
 The behavior depends on the **piano mode** (see Piano Modes below). By default,
 holding a key and pressing a step places a note as described above.
 
@@ -112,18 +131,22 @@ The 8 buttons down the right edge, one per row. From top to bottom:
 | Button (CC) | Row it sits next to | Function |
 |---|---|---|
 | CC89 | row 7 (clips) | Set clip length |
-| CC79 | row 6 | View: page 1 (steps 1-16) |
-| CC69 | row 5 | View: page 2 (steps 17-32) |
-| CC59 | row 4 (black keys) | Piano mode: Hold |
-| CC49 | row 3 (white keys) | Piano mode: Live-step |
-| CC39 | row 2 | Modifier mode: Note Ops |
-| CC29 | row 1 | Modifier mode: Note Expressions |
-| CC19 | row 0 | *Reserved - not currently used* |
+| CC79 | row 6 | View: page 1 (steps 1-32) |
+| CC69 | row 5 | View: page 2 (steps 33-64) |
+| CC59 | row 4 | Shift notes left one step |
+| CC49 | row 3 | Shift notes right one step |
+| CC39 | row 2 | Piano mode: Hold - *while a step is held:* Modifier mode: Note Ops |
+| CC29 | row 1 | Piano mode: Live-step - *while a step is held:* Modifier mode: Note Expressions |
+| CC19 | row 0 | *Unused* - *while a step is held:* reserved, not currently used |
+
+The bottom three buttons change function along with the rows next to them: piano-mode
+buttons normally, modifier-mode buttons while a step or clip pad is held.
 
 ### Modifier mode: Note Ops / Note Expressions
 
-These two are a radio-button pair - pressing one selects it and lights it white; the
-other goes dark. They decide what the bottom three rows  display and edit for the held step (or the
+Hold a step (or clip pad), then press one of these. They're a radio-button pair - pressing
+one selects it and lights it white; the other goes dark. The mode you pick sticks after you let
+go of the step. They decide what the bottom three rows  display and edit for the held step (or the
 whole clip, if a clip pad is held instead):
 
 **Note Ops (default):**
@@ -152,24 +175,37 @@ pad instead switches to whole-clip editing, described above.
 The last modifier button is reserved for a future third mode and currently does
 nothing.
 
-### View buttons: 16 vs. 32-step clips
+### View buttons: 32 vs. 64-step clips
 
-A new clip defaults with 16 steps (1 bar). These two buttons let you work with longer, 32-step
+A new clip defaults with 32 steps (2 bars). These two buttons let you work with longer, 64-step (4-bar)
 clips:
 
-- **Page 1**: view/edit steps 1-16.
-- **Page 2**: extends the clip to 32 steps if it wasn't already, and views/edits
-  steps 17-32. Switching back to page 1 never shrinks the clip or loses anything in
-  17-32.
+- **Page 1**: view/edit steps 1-32.
+- **Page 2**: extends the clip to 64 steps if it wasn't already, and views/edits
+  steps 33-64. Switching back to page 1 never shrinks the clip or loses anything in
+  33-64.
 - **Hold both together**: turns on **auto-follow** - both buttons light, and the view
   automatically jumps to whichever half the playhead is currently in as the clip
   plays. Press a page button to turn auto-follow back off and lock the
   view to that button's page.
 
+### Shifting notes
+
+The buttons next to rows 4 and 3 move notes one step earlier (row 4, left) or later
+(row 3, right). Notes wrap around: a note pushed off one end comes back in at the other.
+
+- **Nothing held**: every note in the clip shifts, wrapping around the clip's length - both
+  pages of a 64-step clip, not just the one you're looking at.
+- **Hold two steps** and press a shift button: only the notes that start between those two
+  steps (inclusive) shift, wrapping within that range. Keep holding the steps and press
+  again to keep shifting. Releasing the steps afterwards doesn't toggle them.
+
+Each note keeps its pitch, length, velocity, and all its modifiers when it moves.
+
 ### Clip length
 
 Hold the top most modifier button and press any step, on either page, to end the
-clip right after that step. This sets an arbitrary length from 1 to 32 steps rather
-than just 16 or 32. You can tap different steps repeatedly while still holding clip length to
+clip right after that step. This sets an arbitrary length from 1 to 64 steps rather
+than just 32 or 64. You can tap different steps repeatedly while still holding clip length to
 try different lengths before letting go.
 

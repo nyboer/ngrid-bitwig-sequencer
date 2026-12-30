@@ -53,26 +53,26 @@ public class LaunchpadSeqExtensionDefinition extends ControllerExtensionDefiniti
 
     @Override
     public int getNumMidiOutPorts() {
-        return 1;
+        return 2;
     }
 
     @Override
     public void listAutoDetectionMidiPortNames(final AutoDetectionMidiPortNamesList list,
                                                 final PlatformType platformType) {
-        // The device exposes two separate MIDI port pairs: "DAW" (port 0 - what everything else in
-        // this class talks to: grid/CC control, Note-On-palette LEDs) and plain "MIDI" (port 1 -
-        // where Drums/Keys/User firmware note-performance data actually arrives; see
-        // hardwareNoteInput). Port name strings taken directly from Bitwig's own bundled
-        // LaunchPadMiniMk3ExtensionDefinition, since this device's exact CoreMIDI/Windows port names
-        // aren't otherwise documented anywhere available here.
+        // The device exposes two separate MIDI port pairs: "DAW" (port 0 - Session page grid/CC
+        // control and LEDs, plus all SysEx) and plain "MIDI" (port 1 - the User page, which runs in
+        // Programmer mode, and Drums/Keys note-performance data; see hardwareNoteInput). Input names
+        // taken directly from Bitwig's own bundled LaunchPadMiniMk3ExtensionDefinition; the second
+        // output's name follows the same pattern.
         final String[] inputNames = new String[2];
-        final String[] outputNames = new String[1];
+        final String[] outputNames = new String[2];
 
         switch (platformType) {
             case WINDOWS:
                 inputNames[0] = "LPMiniMK3 MIDI";
                 inputNames[1] = "MIDIIN2 (LPMiniMK3 MIDI)";
                 outputNames[0] = "LPMiniMK3 MIDI";
+                outputNames[1] = "MIDIOUT2 (LPMiniMK3 MIDI)";
                 break;
             case MAC:
             case LINUX:
@@ -80,6 +80,7 @@ public class LaunchpadSeqExtensionDefinition extends ControllerExtensionDefiniti
                 inputNames[0] = "Launchpad Mini MK3 LPMiniMK3 DAW Out";
                 inputNames[1] = "Launchpad Mini MK3 LPMiniMK3 MIDI Out";
                 outputNames[0] = "Launchpad Mini MK3 LPMiniMK3 DAW In";
+                outputNames[1] = "Launchpad Mini MK3 LPMiniMK3 MIDI In";
                 break;
         }
 

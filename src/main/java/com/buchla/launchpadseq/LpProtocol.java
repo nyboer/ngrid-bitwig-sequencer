@@ -25,6 +25,10 @@ final class LpProtocol {
     static final int CC_USER = 98;
 
     static final int NOTE_STATUS = 0x90;
+    /** LED Note-On on channel 2: the pad flashes between this color and its last static one. */
+    static final int NOTE_STATUS_FLASH = NOTE_STATUS + 1;
+    /** LED Note-On on channel 3: the pad pulses. (Channel 1 = static.) */
+    static final int NOTE_STATUS_PULSE = NOTE_STATUS + 2;
     static final int CC_STATUS = 0xB0;
 
     /** Grid pad note number for a pad at (rowFromBottom, col), both 0-7. */
@@ -44,6 +48,21 @@ final class LpProtocol {
             (byte) 0xF7
         };
     }
+
+    static final int LAYOUT_SESSION = 0x00; // only selectable in DAW mode
+    static final int LAYOUT_DRUMS = 0x04; // Custom mode 1
+    static final int LAYOUT_KEYS = 0x05; // Custom mode 2
+    /** Every button and LED, including CC95-98, is host-controlled, over the MIDI (not DAW) port. */
+    static final int LAYOUT_PROGRAMMER = 0x7F;
+
+    /** Asks which layout is active; the reply is LAYOUT_REPLY_PREFIX + layout byte. */
+    static byte[] queryLayout() {
+        return new byte[]{
+            (byte) 0xF0, 0x00, 0x20, 0x29, 0x02, (byte) SYSEX_DEVICE_ID, 0x00, (byte) 0xF7
+        };
+    }
+
+    static final String LAYOUT_REPLY_PREFIX = "f0002029020d00";
 
     static byte[] selectLayout(int layout) {
         return new byte[]{

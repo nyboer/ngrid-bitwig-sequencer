@@ -30,29 +30,31 @@ import java.util.Set;
  * Step sequencer for editing note-grid clips from a Launchpad Mini [MK3]'s 8x8 pad grid.
  *
  * The device's four physical top-row page buttons - Session/Drums/Keys/User (CC95-98) - select
- * one of four independent pages (see the Page enum and setPage). Everything described below this
+ * one of four independent pages (see the Page enum and enterPage). Everything described below this
  * paragraph (grid layout, Modifier Column, piano modes, etc.) applies only to the User page,
  * which is the sequencer described here and is selected by default. Session is a full 8x8
  * clip/scene launcher (see onSessionPad/renderSessionGrid) - unrelated to the sequencer's own
- * row-7 single-row clip launcher below, which still only exists on the User page. Both Session and
- * User are confirmed working on real hardware, including setPage's SysEx re-assertion, which turned
- * out to be needed for User specifically (see CLAUDE.md's "Four-page model" note).
+ * row-7 single-row clip launcher below, which still only exists on the User page. While
+ * the Session page is active, Bitwig's clip launcher frames the 8x8 window it covers (updateLauncherFeedback), and
+ * playing clips pulse in their own color (sendSlotColor).
+ *
+ * The User page runs the device in Programmer mode, over its MIDI port; Session uses DAW mode's
+ * Session layout, over its DAW port. See enterPage for why.
  *
  * Drums and Keys are deliberately near-empty on our side: pressing those physical buttons makes the
  * device's firmware reconfigure the grid to send real drum-pad/chromatic note-on messages, but -
  * confirmed via hardware testing plus Bitwig's own bundled Launchpad Mini MK3 extension's port
  * declarations - that traffic arrives on the device's separate plain "MIDI" port (getMidiInPort(1)
- * in LaunchpadSeqExtensionDefinition), not the "DAW" port (getMidiInPort(0)) everything else in
- * this class talks to. So this class's only job for those two pages is to stay out of the way: send
- * no LED colours (so the device's own native coloring shows through) and leave hardwareNoteInput -
- * a real, non-injection-only NoteInput registered on that second port - to let Bitwig route the
- * traffic to whatever track the user assigns it to; no code-side note handling needed at all, since
- * it never passes through onMidi in the first place.
+ * in LaunchpadSeqExtensionDefinition), not the "DAW" port (getMidiInPort(0)). So this class's only
+ * job for those two pages is to stay out of the way: send no LED colours (so the device's own native
+ * coloring shows through) and leave hardwareNoteInput - a real, non-injection-only NoteInput on that
+ * port - to let Bitwig route the traffic to whatever track the user assigns it to.
  *
  * Grid layout (rows counted from the bottom pad row, as in Novation's numbering):
  *   row 7 (top)    - clip launcher slots for the cursor track (8 clips) - colored like the
- *                    Session grid (slotLaunchColor): full track/clip color while playing, a
- *                    dimmed version while stopped-with-content, white while queued, off if empty.
+ *                    Session grid (sendSlotColor): pulsing full track/clip color while playing,
+ *                    a steady dimmed version while stopped-with-content, flashing white while
+ *                    queued, off if empty.
  *                    The sequencer's edited clip auto-follows whichever slot is actually playing
  *                    (see the isPlaying observer on slotBank in init), not just manual selection -
  *                    so a clip launched by mouse, by the Session page, or by a MIDI-mapped trigger
@@ -61,16 +63,21 @@ import java.util.Set;
  *                    (CC92) and tapping a clip pad pastes the last-copied clip into that slot,
  *                    overwriting whatever's already there (onClipPadPaste) - Up and Down don't
  *                    need to be held together, so copy, release, then hold Down to paste (possibly
- *                    into more than one slot) works. Up/Down no longer shift octave - see row 4.
- *   rows 6 and 5   - step toggles, 16 steps total (row 6 = steps 0-7, row 5 = steps 8-15)
- *   row 4          - one-octave keyboard, black keys (also octave shift at columns 0 and 7)
- *   row 3          - one-octave keyboard, white keys
- *   rows 2, 1, 0    - modifier rows for the held step (or the whole clip - see below); what
- *                     they edit depends on the current Modifier Column mode (see below)
+ *                    into more than one slot) works. Up/Down no longer shift octave - see row 2.
+ *   rows 6-3       - step toggles, 32 steps total (row 6 = steps 0-7, row 5 = 8-15, row 4 =
+ *                    16-23, row 3 = 24-31)
+ *   rows 2, 1, 0   - shared between the piano and the modifier rows (see modifierRowsActive):
+ *                    normally row 2 = one-octave keyboard, black keys (also octave shift at
+ *                    columns 0 and 7), row 1 = white keys, row 0 dark. While a step or clip pad
+ *                    is held (and no piano key is), the piano disappears and all three become
+ *                    modifier rows for the held step (or the whole clip - see below); what they
+ *                    edit depends on the current Modifier Column mode (see below). The Modifier
+ *                    Column buttons next to them (CC39/29/19) switch along with them: piano-mode
+ *                    buttons normally, modifier-mode buttons while a step/clip pad is held.
  *
  * The 9th column past the edge of the 8x8 grid ("Modifier Column", CC 19-89, +10 per row -
- * see LpProtocol) is a set of radio buttons that pick what rows 2-0 do. Only the bottom three
- * are used so far, one per mode:
+ * see LpProtocol) is a set of buttons. The bottom three act as modifier-mode radio buttons
+ * only while a step or clip pad is held (see above), one per mode:
  *   - Note Ops (row 2 button, CC39, the default mode): row 2 = recurrence pattern (8 cycles),
  *     row 1 = chance as a 0-8 bar in 12.5% increments, row 0 = note length in 1/16 increments
  *     up to 8/16.
@@ -84,10 +91,12 @@ import java.util.Set;
  *     a solo press of it clears to 0% instead, since the bar scale can otherwise never reach true
  *     zero (see nextPressureForFirstColumn) - only for a solo press, not as part of a chord.
  *   - The row 0 button (CC19) is reserved; selecting it leaves rows 2-0 blank.
- * Whichever mode is active lights its Modifier Column button white; the other two are off.
+ * Whichever mode is active lights its Modifier Column button white (while a step or clip pad is
+ * held); the other two are off.
  *
  * Holding a piano pad and pressing a step pad toggles a note at that pitch on that step
- * (and vice versa, so either press order works) - this happens immediately on press.
+ * - this happens immediately on press. Only this press order works: holding a step first swaps
+ * the piano out for the modifier rows, so there's no piano key left to press.
  *
  * Pressing a step pad alone (no piano pad held) does nothing until it's released: on release,
  * if nothing else happened during the hold (no chord placed via a piano pad, no rows 2-0
@@ -107,36 +116,44 @@ import java.util.Set;
  * Holding a clip pad (row 7) instead of a step - with no step held - switches rows 2-0 to
  * whole-clip mode: they show default values (recurrence off, 100% chance, 1/16 length, 0
  * timbre, etc. - see the displayedXxx methods) rather than any particular note's, and any edit
- * applies to every note in the whole clip, not just one step's. A held step always takes
+ * applies to every note on the current page (see the view buttons below) - or, in auto-follow
+ * view mode, every note in the whole clip, both pages (see editTargetNotes). A held step always takes
  * priority over a held clip pad if both happen to be held at once.
  *
- * Clips are normally 16 steps (1 bar), but two more Modifier Column buttons - CC79 (next to row
- * 6) and CC69 (next to row 5) - extend that. Pressing CC79 alone shows/edits steps 1-16; CC69
- * alone extends the clip to 32 steps (if it wasn't already) and shows/edits steps 17-32 - neither
- * ever shrinks the clip back down, so switching between them never loses anything in 17-32.
+ * Clips are normally 32 steps (2 bars), but two more Modifier Column buttons - CC79 (next to row
+ * 6) and CC69 (next to row 5) - extend that. Pressing CC79 alone shows/edits steps 1-32; CC69
+ * alone extends the clip to 64 steps (if it wasn't already) and shows/edits steps 33-64 - neither
+ * ever shrinks the clip back down, so switching between them never loses anything in 33-64.
  * Holding both down together (a chord, in either press order) turns on auto-follow instead: both
  * buttons light, and the view automatically jumps to whichever page contains the playhead as the
  * clip plays (see the playingStep() observer in init). Pressing either button on its own again -
  * a single press, not part of a chord - turns auto-follow back off and fixes the view on that
  * button's page, including while stopped, so you can always get to either page to program it.
- * Implemented via clip.scrollToStep(), not by resizing the note-grid window itself - the 16
+ * Implemented via clip.scrollToStep(), not by resizing the note-grid window itself - the 32
  * physical step pads always address "whatever's currently scrolled into view", so the rest of
- * the step/modifier logic doesn't need to know there's more than 16 steps at all. A clip's actual
- * length (see clipLengthBeats) also decides what loading it shows - loading an already-32-step
- * clip shows CC69's page - and what length a new clip is created at.
+ * the step/modifier logic doesn't need to know there's more than 32 steps at all. Loading a clip
+ * (or just pressing/holding its pad) keeps whatever page the view buttons picked, falling back to
+ * page 1 only if the clip has no second page (see onClipPad). The current page also decides what
+ * length a new clip is created at.
  *
  * A fourth Modifier Column button, CC89 (next to row 7), sets an arbitrary clip length: hold it
  * (it lights white while held) and press a step - any step on either page - to end the clip right
  * after that step. Can be tapped repeatedly while still held to try different lengths. This is
- * separate from the CC79/CC69 view buttons above, which only ever set 16 or 32 - CC89 can land
- * anywhere from 1 to 32 steps. While held, step presses do only this; none of their normal
+ * separate from the CC79/CC69 view buttons above, which only ever set 32 or 64 - CC89 can land
+ * anywhere from 1 to 64 steps. While held, step presses do only this; none of their normal
  * tap/hold/combo behaviour runs.
+ *
+ * CC59 and CC49 (next to rows 4 and 3) shift notes one step left and right respectively, wrapping
+ * around (see shiftNotes). With two or more step pads held, only notes starting between the
+ * lowest and highest held step move, wrapping within that range; otherwise every note in the clip
+ * moves, wrapping within the clip's length. Both buttons light dim grey, white while pressed.
  *
  * Two more Modifier Column buttons, next to the piano rows, pick what a piano pad press actually
  * does - same press/chord pattern as the view buttons (a single press picks a mode, holding both
- * together is a third mode). CC59 (next to row 4, black keys, the default) is PIANO_MODE_HOLD -
- * the hold-a-piano-pad-then-press-a-step behaviour described above. CC49 (next to row 3, white
- * keys) is PIANO_MODE_LIVE_STEP: pressing a piano pad immediately toggles that pitch on whatever
+ * together is a third mode). Like the piano itself, they're only there while no step/clip pad is
+ * held. CC39 (next to row 2, black keys, the default) is PIANO_MODE_HOLD - the
+ * hold-a-piano-pad-then-press-a-step behaviour described above. CC29 (next to row 1, white keys)
+ * is PIANO_MODE_LIVE_STEP: pressing a piano pad immediately toggles that pitch on whatever
  * step the playhead is currently on (jumping the view to that page first if needed), with no step
  * pad involved at all - a live-record-while-playing gesture. It also sounds the pitch as it's
  * pressed, same as PIANO_MODE_PLAY_ALONG below, so entered notes are audible immediately rather
@@ -149,11 +166,14 @@ import java.util.Set;
  */
 public class LaunchpadSeqExtension extends ControllerExtension {
 
-    private static final int STEP_COUNT = 16;
+    private static final int STEP_COUNT = 32; // steps visible at once: rows 6-3, 8 per row
     private static final int GRID_HEIGHT = 128;
     private static final double STEP_SIZE_BEATS = 0.25; // sixteenth notes: 16 steps = 1 bar of 4/4
-    private static final int NEW_CLIP_LENGTH_BEATS = 4; // 16 steps, 1 bar
-    private static final int LONG_CLIP_LENGTH_BEATS = NEW_CLIP_LENGTH_BEATS * 2; // 32 steps, 2 bars
+    private static final int NEW_CLIP_LENGTH_BEATS = 8; // 32 steps, 2 bars
+    private static final int LONG_CLIP_LENGTH_BEATS = NEW_CLIP_LENGTH_BEATS * 2; // 64 steps, 4 bars
+    // Longest clip this extension creates or views (page 2's end) - also the width of shiftClip's
+    // note-grid window, so a shift can reach every note in the clip at once.
+    private static final int MAX_CLIP_STEPS = (int) Math.round(LONG_CLIP_LENGTH_BEATS / STEP_SIZE_BEATS);
     private static final int INSERT_VELOCITY = 100;
     private static final int NOTE_CHANNEL = 0;
 
@@ -166,10 +186,17 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     private static final int[] BLACK_KEY_OFFSETS = {-1, 1, 3, -1, 6, 8, 10, -1};
 
     private static final int ROW_CLIPS = 7;
-    private static final int ROW_STEPS_HI = 6; // steps 0-7
-    private static final int ROW_STEPS_LO = 5; // steps 8-15
-    private static final int ROW_BLACK_KEYS = 4;
-    private static final int ROW_WHITE_KEYS = 3;
+    private static final int ROW_STEPS_HI = 6; // steps 0-7 (its Modifier Column button is view page 1)
+    private static final int ROW_STEPS_LO = 5; // steps 8-15 (its Modifier Column button is view page 2)
+    private static final int ROW_STEPS_3 = 4; // steps 16-23
+    private static final int ROW_STEPS_4 = 3; // steps 24-31
+    // Step rows top to bottom; row i holds steps 8*i through 8*i+7.
+    private static final int[] STEP_ROWS = {ROW_STEPS_HI, ROW_STEPS_LO, ROW_STEPS_3, ROW_STEPS_4};
+    // The piano and the modifier rows share rows 2-0:
+    // the piano shows by default, the modifier rows replace it while a step/clip pad is held -
+    // see modifierRowsActive().
+    private static final int ROW_BLACK_KEYS = 2;
+    private static final int ROW_WHITE_KEYS = 1;
     private static final int ROW_MOD_TOP = 2;
     private static final int ROW_MOD_MID = 1;
     private static final int ROW_MOD_BOTTOM = 0;
@@ -186,8 +213,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     private static final int PIANO_MODE_HOLD = 0; // hold a piano pad, press a step to place it (default)
     private static final int PIANO_MODE_LIVE_STEP = 1; // press a piano pad to place it at the playhead's step
     private static final int PIANO_MODE_PLAY_ALONG = 2; // press a piano pad to just play it, no step writes
-    private static final int PIANO_MODE_BUTTON_FIRST = 0; // CC59, black-key row - PIANO_MODE_HOLD
-    private static final int PIANO_MODE_BUTTON_SECOND = 1; // CC49, white-key row - PIANO_MODE_LIVE_STEP
+    private static final int PIANO_MODE_BUTTON_FIRST = 0; // CC39, black-key row - PIANO_MODE_HOLD
+    private static final int PIANO_MODE_BUTTON_SECOND = 1; // CC29, white-key row - PIANO_MODE_LIVE_STEP
 
     private static final int RECURRENCE_LENGTH = 8;
     private static final int MODIFIER_LEVELS = 8; // columns per bar-style modifier row
@@ -219,13 +246,24 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     private static final int VELOCITY_COLOR = ColorLookup.GREEN;
 
     // Which of the device's four physical top-row page buttons (Session/Drums/Keys/User, CC95-98)
-    // is currently selected - see the class doc comment and setPage. USER (today's sequencer) is
+    // is currently selected - see the class doc comment and enterPage. USER (today's sequencer) is
     // the default, matching the extension's previous always-on behaviour.
     private enum Page { SESSION, DRUMS, KEYS, USER }
+    private static final int PAGE_BUTTON_ACTIVE_COLOR = ColorLookup.GREEN;
+    private static final int PAGE_BUTTON_IDLE_COLOR = ColorLookup.DIM_GREY;
+    // The layout SysEx and the User page's LEDs travel on different ports, so their arrival order
+    // isn't guaranteed; LEDs that beat the layout switch are lost. Repaint once after this delay.
+    private static final int USER_PAGE_REPAINT_DELAY_MS = 100;
+    private static final int PAGE_RELEASE_TIMEOUT_MS = 500;
+    private static final int MAX_LAYOUT_RETRIES = 3;
+    private Page pendingPage = null; // page button currently down, not yet acted on
+    private int pagePressCount = 0; // lets a stale release timeout recognise itself
+    private int layoutRetries = 0;
     private Page currentPage = Page.USER;
 
     private MidiIn midiIn;
-    private MidiOut midiOut;
+    private MidiOut midiOut; // DAW port: all SysEx, and Session-page LEDs
+    private MidiOut programmerMidiOut; // MIDI port: User-page LEDs (Programmer mode)
     private Transport transport;
     // Note-input purely for injecting notes into whatever track's input the user assigns it to,
     // for PIANO_MODE_PLAY_ALONG - never receives real hardware input (see the never-matching mask
@@ -241,6 +279,11 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     private ClipLauncherSlotBank slotBank;
     private int bankSize;
     private PinnableCursorClip clip;
+    // Second cursor clip on the same track (so it follows the same launcher selection as clip),
+    // used only by shiftNotes. clip's window is one 32-step page; this one is MAX_CLIP_STEPS wide
+    // and never scrolls, so x here is always the absolute step and a whole-clip shift can see and
+    // move notes on both pages without disturbing the visible page.
+    private PinnableCursorClip shiftClip;
 
     // Session page: a full 8x8 clip/scene launcher grid, independent of the sequencer's own
     // single-row row-7 launcher above (cursorTrack/slotBank), which stays User-page-only.
@@ -266,6 +309,10 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     // instead of its normal select/launch/create-empty behaviour - see onClipPad.
     private boolean copyHeld = false;
     private boolean pasteHeld = false;
+    // CC59/CC49 (Modifier Column, next to rows 4/3): shift notes left/right one step - see
+    // shiftNotes. Tracked only so the button lights while held.
+    private boolean shiftLeftHeld = false;
+    private boolean shiftRightHeld = false;
     // Column of the row-7 clip pad last copied while copyHeld was held, or -1 if nothing's been
     // copied yet this session. Persists across releasing Up, so Up and Down don't need to be held
     // at the same time - copy, let go, then hold Down and paste (possibly repeatedly).
@@ -275,7 +322,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     // playingStep() observer; see currentRecurrenceCycle for why this needs to exist at all.
     private double clipTriggerBeats = 0.0;
 
-    // Which 16-step page of the clip the step/piano/modifier rows currently address: 0 or
+    // Which 32-step page of the clip the step/piano/modifier rows currently address: 0 or
     // STEP_COUNT. Kept in sync with clip.scrollToStep() - see setViewOffset.
     private int viewOffset = 0;
     // Fixed (view buttons manually pick the page) or auto (the page follows the playhead while
@@ -338,7 +385,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
 
         midiIn = host.getMidiInPort(0);
         midiOut = host.getMidiOutPort(0);
-        midiIn.setMidiCallback(this::onMidi);
+        programmerMidiOut = host.getMidiOutPort(1);
+        midiIn.setMidiCallback(this::onDawPortMidi);
         // "FF????" never matches anything the Launchpad itself sends (it only ever sends channel
         // voice messages, 0x80-0xEF), so this note input never intercepts our own grid/CC parsing
         // above - it exists purely so sendRawMidiEvent can inject notes for PIANO_MODE_PLAY_ALONG.
@@ -351,6 +399,12 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         // on getMidiInPort(1) instead, declared in LaunchpadSeqExtensionDefinition.
         hardwareNoteInput = host.getMidiInPort(1).createNoteInput(
             "Launchpad Seq Input", "8?????", "9?????", "A?????", "D?????");
+        // The User page's own pad presses arrive on this port too (Programmer mode), so they have to
+        // reach our callback as well, and be kept out of the track - see setHardwareNotesEnabled.
+        hardwareNoteInput.setShouldConsumeEvents(false);
+        host.getMidiInPort(1).setMidiCallback(this::onMidiPortMidi);
+        midiIn.setSysexCallback(this::onSysex);
+        host.getMidiInPort(1).setSysexCallback(this::onSysex);
 
         transport = host.createTransport();
         transport.getPosition().markInterested();
@@ -414,6 +468,10 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         clip.scrollToKey(0);
         clip.setStepSize(STEP_SIZE_BEATS);
         clip.addNoteStepObserver(this::onNoteStepChanged);
+        shiftClip = cursorTrack.createLauncherCursorClip(MAX_CLIP_STEPS, GRID_HEIGHT);
+        shiftClip.scrollToKey(0);
+        shiftClip.setStepSize(STEP_SIZE_BEATS);
+        shiftClip.addNoteStepObserver(step -> { }); // subscribes to note data, so getStep is populated
         clip.playingStep().addValueObserver(v -> {
             // playingStep() is absolute across the whole clip (unlike NoteStep.x(), which is
             // relative to the current scroll window) - confirmed by testing, not just assumed.
@@ -444,34 +502,23 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         clip.getPlayStop().addValueObserver(beats -> clipLengthBeats = beats);
 
         midiOut.sendSysex(LpProtocol.dawMode(true));
-        // Layout 0 ("Session layout" in Novation's SysEx terminology) is what gives the grid its
-        // channel-0, note-address-11-88 protocol - unrelated to the Page enum/physical top-row
-        // buttons above despite the name collision. Selected once, permanently; never call
-        // selectLayout again for Drums/Keys/User/Page.SESSION - see the class doc comment.
-        midiOut.sendSysex(LpProtocol.selectLayout(0));
+        enterPage(currentPage);
 
         host.requestFlush();
     }
 
     @Override
     public void exit() {
+        // Leave Programmer mode explicitly first; the device stays stuck in it otherwise.
+        midiOut.sendSysex(LpProtocol.selectLayout(LpProtocol.LAYOUT_SESSION));
         midiOut.sendSysex(LpProtocol.dawMode(false));
     }
 
     @Override
     public void flush() {
-        // The four page-button LEDs (CC95-98) are NOT included here - confirmed via hardware
-        // testing (with the extension fully disconnected, so no port contention) that they cannot
-        // be driven by CC at all while the device's layout register reads 0 ("Session", set by
-        // reassertGridProtocol/init for the grid's own note-address protocol - see the class doc
-        // comment): sending the exact SysEx this class sends, then CC95-98 directly, produced no
-        // LED change whatsoever. This isn't a timing race (two earlier attempts to win one - a
-        // delayed follow-up repaint, then a repeating heartbeat - both failed for the same
-        // underlying reason and were removed) - the firmware simply doesn't accept writes to these
-        // four while layout 0 is selected, and layout 0 is required for User's own grid to work at
-        // all. In practice this means these four LEDs just always show the device's own built-in
-        // Session indicator, regardless of which page (Session/Drums/Keys/User) is actually active
-        // in software - a known, unfixable-from-here cosmetic limitation, not a bug to keep chasing.
+        // The page-button LEDs (CC95-98) are ours to light only on the User page (Programmer mode, see
+        // flushUserPage). On the other pages the firmware owns them, ignores anything we send, and
+        // highlights the right button by itself.
         switch (currentPage) {
             case USER:
                 flushUserPage();
@@ -487,34 +534,51 @@ public class LaunchpadSeqExtension extends ControllerExtension {
 
     private void flushUserPage() {
         for (int col = 0; col < 8; col++) {
-            sendColor(LpProtocol.gridNote(ROW_CLIPS, col), clipPadColor(col));
+            sendSlotColor(LpProtocol.gridNote(ROW_CLIPS, col), col < bankSize ? slotBank.getItemAt(col) : null);
         }
-        for (int col = 0; col < 8; col++) {
-            sendColor(LpProtocol.gridNote(ROW_STEPS_HI, col), stepPadColor(col));
-            sendColor(LpProtocol.gridNote(ROW_STEPS_LO, col), stepPadColor(col + 8));
+        for (int i = 0; i < STEP_ROWS.length; i++) {
+            for (int col = 0; col < 8; col++) {
+                sendColor(LpProtocol.gridNote(STEP_ROWS[i], col), stepPadColor(i * 8 + col));
+            }
         }
+        final boolean modifierRows = modifierRowsActive();
         for (int col = 0; col < 8; col++) {
-            sendColor(LpProtocol.gridNote(ROW_BLACK_KEYS, col), blackKeyColor(col));
-            sendColor(LpProtocol.gridNote(ROW_WHITE_KEYS, col), whiteKeyColor(col));
-        }
-        for (int col = 0; col < 8; col++) {
-            sendColor(LpProtocol.gridNote(ROW_MOD_TOP, col), modTopColor(col));
-            sendColor(LpProtocol.gridNote(ROW_MOD_MID, col), modMidColor(col));
-            sendColor(LpProtocol.gridNote(ROW_MOD_BOTTOM, col), modBottomColor(col));
+            if (modifierRows) {
+                sendColor(LpProtocol.gridNote(ROW_MOD_TOP, col), modTopColor(col));
+                sendColor(LpProtocol.gridNote(ROW_MOD_MID, col), modMidColor(col));
+                sendColor(LpProtocol.gridNote(ROW_MOD_BOTTOM, col), modBottomColor(col));
+            } else {
+                sendColor(LpProtocol.gridNote(ROW_BLACK_KEYS, col), blackKeyColor(col));
+                sendColor(LpProtocol.gridNote(ROW_WHITE_KEYS, col), whiteKeyColor(col));
+                sendColor(LpProtocol.gridNote(ROW_MOD_BOTTOM, col), ColorLookup.OFF);
+            }
         }
         sendControlColor(LpProtocol.CC_OCTAVE_UP, copyHeld ? MODE_ACTIVE_COLOR : CONTROL_IDLE_COLOR);
         sendControlColor(LpProtocol.CC_OCTAVE_DOWN, pasteHeld ? MODE_ACTIVE_COLOR : CONTROL_IDLE_COLOR);
-        sendControlColor(LpProtocol.modifierColumnCC(ROW_MOD_TOP), modeButtonColor(MODE_NOTE_OPS));
-        sendControlColor(LpProtocol.modifierColumnCC(ROW_MOD_MID), modeButtonColor(MODE_NOTE_EXPRESSIONS));
-        sendControlColor(LpProtocol.modifierColumnCC(ROW_MOD_BOTTOM), modeButtonColor(MODE_RESERVED));
+        if (modifierRows) {
+            sendControlColor(LpProtocol.modifierColumnCC(ROW_MOD_TOP), modeButtonColor(MODE_NOTE_OPS));
+            sendControlColor(LpProtocol.modifierColumnCC(ROW_MOD_MID), modeButtonColor(MODE_NOTE_EXPRESSIONS));
+            sendControlColor(LpProtocol.modifierColumnCC(ROW_MOD_BOTTOM), modeButtonColor(MODE_RESERVED));
+        } else {
+            sendControlColor(LpProtocol.modifierColumnCC(ROW_BLACK_KEYS), pianoModeButtonColor(PIANO_MODE_BUTTON_FIRST));
+            sendControlColor(LpProtocol.modifierColumnCC(ROW_WHITE_KEYS), pianoModeButtonColor(PIANO_MODE_BUTTON_SECOND));
+            sendControlColor(LpProtocol.modifierColumnCC(ROW_MOD_BOTTOM), ColorLookup.OFF);
+        }
+        sendControlColor(LpProtocol.modifierColumnCC(ROW_STEPS_3), shiftLeftHeld ? MODE_ACTIVE_COLOR : CONTROL_IDLE_COLOR);
+        sendControlColor(LpProtocol.modifierColumnCC(ROW_STEPS_4), shiftRightHeld ? MODE_ACTIVE_COLOR : CONTROL_IDLE_COLOR);
         sendControlColor(LpProtocol.modifierColumnCC(ROW_STEPS_HI), viewButtonColor(viewOffset == 0));
         sendControlColor(LpProtocol.modifierColumnCC(ROW_STEPS_LO), viewButtonColor(viewOffset == STEP_COUNT));
-        sendControlColor(LpProtocol.modifierColumnCC(ROW_BLACK_KEYS), pianoModeButtonColor(PIANO_MODE_BUTTON_FIRST));
-        sendControlColor(LpProtocol.modifierColumnCC(ROW_WHITE_KEYS), pianoModeButtonColor(PIANO_MODE_BUTTON_SECOND));
         sendControlColor(LpProtocol.modifierColumnCC(ROW_CLIPS), lengthEditHeld ? MODE_ACTIVE_COLOR : ColorLookup.OFF);
+        // Programmer mode leaves the whole top row to us, so light the page buttons ourselves.
+        sendControlColor(LpProtocol.CC_LEFT, ColorLookup.OFF);
+        sendControlColor(LpProtocol.CC_RIGHT, ColorLookup.OFF);
+        sendControlColor(LpProtocol.CC_SESSION, PAGE_BUTTON_IDLE_COLOR);
+        sendControlColor(LpProtocol.CC_DRUMS, PAGE_BUTTON_IDLE_COLOR);
+        sendControlColor(LpProtocol.CC_KEYS, PAGE_BUTTON_IDLE_COLOR);
+        sendControlColor(LpProtocol.CC_USER, PAGE_BUTTON_ACTIVE_COLOR);
     }
 
-    // Shared by the row-7 clip launcher (clipPadColor) and the Session grid (sessionPadColor): a
+    // Shared by the row-7 clip launcher and the Session grid (both via sendSlotColor): a
     // stopped-but-has-content clip shows a dimmed version of its color so the currently-playing
     // one (full brightness) stands out, mirroring Bitwig's own Session view convention.
     private static final double CLIP_STOPPED_DIM_FACTOR = SUSTAIN_COLOR_DIM_FACTOR; // reuse existing "present but not primary" convention
@@ -522,7 +586,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     private void renderSessionGrid() {
         for (int row = 0; row < 8; row++) {
             for (int col = 0; col < 8; col++) {
-                sendColor(LpProtocol.gridNote(row, col), sessionPadColor(col, 7 - row));
+                final boolean exists = sessionTracks[col].exists().get();
+                sendSlotColor(LpProtocol.gridNote(row, col), exists ? sessionSlots[col][7 - row] : null);
             }
         }
         sendControlColor(LpProtocol.CC_OCTAVE_UP, scrollAffordanceColor(sessionSceneBank.canScrollBackwards()));
@@ -535,33 +600,29 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         return canScroll.get() ? CONTROL_IDLE_COLOR : ColorLookup.OFF;
     }
 
-    private int sessionPadColor(final int trackIndex, final int sceneIndex) {
-        if (!sessionTracks[trackIndex].exists().get()) {
-            return ColorLookup.OFF;
-        }
-        return slotLaunchColor(sessionSlots[trackIndex][sceneIndex]);
-    }
-
-    /** Playing = full color, queued = white (imminent-trigger, matching STEP_PLAYHEAD_COLOR's
-     * convention elsewhere), stopped-with-content = dimmed color, empty = off. Shared by the
-     * row-7 clip launcher and the Session grid so both read the same at a glance. */
-    private int slotLaunchColor(final ClipLauncherSlot slot) {
-        if (!slot.hasContent().get()) {
-            return ColorLookup.OFF;
+    /** Queued = flashing white over the dimmed color, playing = pulsing full color,
+     * stopped-with-content = steady dimmed color, empty (or null, i.e. no such slot) = off. Queued
+     * is checked first so relaunching an already-playing clip shows too. Shared by the row-7 clip
+     * launcher and the Session grid so both read the same at a glance. */
+    private void sendSlotColor(final int note, final ClipLauncherSlot slot) {
+        if (slot == null || !slot.hasContent().get()) {
+            sendColor(note, ColorLookup.OFF);
+            return;
         }
         final float r = slot.color().red();
         final float g = slot.color().green();
         final float b = slot.color().blue();
-        if (slot.isPlaying().get()) {
-            return ColorLookup.nearestPaletteIndex(r, g, b);
-        }
-        if (slot.isPlaybackQueued().get()) {
-            return ColorLookup.WHITE;
-        }
-        return ColorLookup.nearestPaletteIndex(
+        final int dimmed = ColorLookup.nearestPaletteIndex(
             (float) (r * CLIP_STOPPED_DIM_FACTOR),
             (float) (g * CLIP_STOPPED_DIM_FACTOR),
             (float) (b * CLIP_STOPPED_DIM_FACTOR));
+        if (slot.isPlaybackQueued().get()) {
+            sendFlashingColor(note, ColorLookup.WHITE, dimmed);
+        } else if (slot.isPlaying().get()) {
+            sendPulsingColor(note, ColorLookup.nearestPaletteIndex(r, g, b));
+        } else {
+            sendColor(note, dimmed);
+        }
     }
 
     /** Both view buttons light in auto-follow mode; otherwise only whichever matches the current page. */
@@ -633,6 +694,16 @@ public class LaunchpadSeqExtension extends ControllerExtension {
                 }
             }
         }
+    }
+
+    /**
+     * Whether rows 2-0 (and their Modifier Column buttons, CC39/29/19) currently show the modifier
+     * rows rather than the piano. They do while a step or clip pad is held - except when a piano
+     * key is already held, since piano-key-then-step is the note-placing gesture and the held key
+     * has to stay where it is until it's released.
+     */
+    private boolean modifierRowsActive() {
+        return (displayStep >= 0 || !heldClipPads.isEmpty()) && heldPianoKeys.isEmpty();
     }
 
     private int modeButtonColor(final int mode) {
@@ -834,25 +905,37 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         return col < level ? VELOCITY_COLOR : ColorLookup.OFF;
     }
 
-    /** Every (x, y) note cell that rows 2-0 currently edit: all notes in the held step, or (if no
-     * step is held) all notes in the whole clip while a clip pad is held. Empty if neither. Uses
-     * noteOnKeysPerStep, not occupiedKeysPerStep - only cells where a note actually starts are
-     * real, editable notes; a longer note's sustain cells at other x's aren't separate notes and
-     * writing to them (e.g. setDuration) doesn't hit a meaningful NoteStep. */
-    private List<int[]> editTargetCells() {
-        final List<int[]> cells = new ArrayList<>();
+    /** Every note that rows 2-0 currently edit: all notes in the held step, or (if no step is
+     * held) while a clip pad is held, all notes on the current page - or, in auto-follow view mode,
+     * all notes in the whole clip, both pages (read via shiftClip, whose window spans the whole
+     * clip at absolute step positions). Empty if neither is held. Only cells where a note actually
+     * starts count (noteOnKeysPerStep / NoteOn, not sustain) - a longer note's sustain cells at
+     * other x's aren't separate notes and writing to them (e.g. setDuration) doesn't hit a
+     * meaningful NoteStep. */
+    private List<NoteStep> editTargetNotes() {
+        final List<NoteStep> notes = new ArrayList<>();
         if (displayStep >= 0) {
             for (final int y : noteOnKeysPerStep[displayStep]) {
-                cells.add(new int[]{displayStep, y});
+                notes.add(clip.getStep(NOTE_CHANNEL, displayStep, y));
+            }
+        } else if (!heldClipPads.isEmpty() && viewMode == VIEW_MODE_AUTO) {
+            final int clipSteps = Math.min(MAX_CLIP_STEPS, (int) Math.round(clipLengthBeats / STEP_SIZE_BEATS));
+            for (int x = 0; x < clipSteps; x++) {
+                for (int y = 0; y < GRID_HEIGHT; y++) {
+                    final NoteStep note = shiftClip.getStep(NOTE_CHANNEL, x, y);
+                    if (note.state() == NoteStep.State.NoteOn) {
+                        notes.add(note);
+                    }
+                }
             }
         } else if (!heldClipPads.isEmpty()) {
             for (int x = 0; x < STEP_COUNT; x++) {
                 for (final int y : noteOnKeysPerStep[x]) {
-                    cells.add(new int[]{x, y});
+                    notes.add(clip.getStep(NOTE_CHANNEL, x, y));
                 }
             }
         }
-        return cells;
+        return notes;
     }
 
     /** Marks the held step as edited, so releasing it doesn't also toggle it off. No-op in
@@ -868,6 +951,24 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         sendColorViaStatus(LpProtocol.NOTE_STATUS, index, paletteColor);
     }
 
+    /** Like sendColor, but the device itself fades the pad up and down until the next plain
+     * sendColor to it. No timer needed on our side. */
+    private void sendPulsingColor(final int index, final int paletteColor) {
+        sendColorViaStatus(LpProtocol.NOTE_STATUS_PULSE, index, paletteColor);
+    }
+
+    /** The device alternates the pad between two colors until the next plain sendColor to it: the
+     * base color goes out as a static message, then the flash color on the flashing channel. */
+    private void sendFlashingColor(final int index, final int flashColor, final int baseColor) {
+        final int message = baseColor << 16 | LpProtocol.NOTE_STATUS_FLASH << 8 | flashColor;
+        if (lastSentColor[index] == message) {
+            return;
+        }
+        lastSentColor[index] = message;
+        ledOut().sendMidi(LpProtocol.NOTE_STATUS, index, baseColor);
+        ledOut().sendMidi(LpProtocol.NOTE_STATUS_FLASH, index, flashColor);
+    }
+
     /** For CC-addressed controls (top row, Modifier Column) - lighting these needs a CC message,
      * not a Note-On; unlike Programmer mode, Session/DAW mode doesn't accept either for a given
      * index interchangeably. */
@@ -876,18 +977,19 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     }
 
     private void sendColorViaStatus(final int status, final int index, final int paletteColor) {
-        if (lastSentColor[index] == paletteColor) {
+        // The status byte is part of the cached value because its channel selects static vs. pulsing:
+        // a pad going from playing to stopped may keep the same colour but still needs re-sending.
+        final int message = status << 8 | paletteColor;
+        if (lastSentColor[index] == message) {
             return;
         }
-        lastSentColor[index] = paletteColor;
-        midiOut.sendMidi(status, index, paletteColor);
+        lastSentColor[index] = message;
+        ledOut().sendMidi(status, index, paletteColor);
     }
 
-    private int clipPadColor(final int col) {
-        if (col >= bankSize) {
-            return ColorLookup.OFF;
-        }
-        return slotLaunchColor(slotBank.getItemAt(col));
+    /** Programmer mode (User page) takes LEDs on the MIDI port, Session layout on the DAW port. */
+    private MidiOut ledOut() {
+        return currentPage == Page.USER ? programmerMidiOut : midiOut;
     }
 
     private int stepPadColor(final int x) {
@@ -970,6 +1072,23 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         getHost().requestFlush();
     }
 
+    /** DAW port: Session-page traffic, plus page-button presses made while on Session/Drums/Keys. */
+    private void onDawPortMidi(final int status, final int data1, final int data2) {
+        final boolean isPageButton = (status & 0xF0) == LpProtocol.CC_STATUS
+            && data1 >= LpProtocol.CC_SESSION && data1 <= LpProtocol.CC_USER;
+        if (currentPage != Page.USER || isPageButton) {
+            onMidi(status, data1, data2);
+        }
+    }
+
+    /** MIDI port: everything on the User page (Programmer mode). On Drums/Keys this port carries
+     * performance notes, which hardwareNoteInput delivers to the track without our help. */
+    private void onMidiPortMidi(final int status, final int data1, final int data2) {
+        if (currentPage == Page.USER) {
+            onMidi(status, data1, data2);
+        }
+    }
+
     private void onMidi(final int status, final int data1, final int data2) {
         final int type = status & 0xF0;
 
@@ -1010,7 +1129,40 @@ public class LaunchpadSeqExtension extends ControllerExtension {
             case ROW_STEPS_LO:
                 onStepPad(col + 8, isOn);
                 break;
-            case ROW_BLACK_KEYS:
+            case ROW_STEPS_3:
+                onStepPad(col + 16, isOn);
+                break;
+            case ROW_STEPS_4:
+                onStepPad(col + 24, isOn);
+                break;
+            case ROW_MOD_TOP:
+            case ROW_MOD_MID:
+            case ROW_MOD_BOTTOM:
+                onSharedRowPad(row, col, isOn);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * Rows 2-0 are either the piano or the modifier rows, depending on modifierRowsActive(). A
+     * press goes to whichever is showing. A release goes to both: the overlay can come or go while
+     * a pad is down (e.g. a step released while a modifier pad is still held), and each side
+     * ignores releases for pads it never saw pressed, so neither ends up with a stuck held pad.
+     */
+    private void onSharedRowPad(final int row, final int col, final boolean isOn) {
+        if (!isOn || modifierRowsActive()) {
+            if (row == ROW_MOD_TOP) {
+                onModTopPad(col, isOn);
+            } else if (row == ROW_MOD_MID) {
+                onModMidPad(col, isOn);
+            } else {
+                onModBottomPad(col, isOn);
+            }
+        }
+        if (!isOn || !modifierRowsActive()) {
+            if (row == ROW_BLACK_KEYS) {
                 if (col == 0) {
                     if (isOn) {
                         shiftOctave(-1);
@@ -1022,21 +1174,9 @@ public class LaunchpadSeqExtension extends ControllerExtension {
                 } else if (BLACK_KEY_OFFSETS[col] >= 0) {
                     onPianoPad(BLACK_KEY_OFFSETS[col], isOn);
                 }
-                break;
-            case ROW_WHITE_KEYS:
+            } else if (row == ROW_WHITE_KEYS) {
                 onPianoPad(WHITE_KEY_OFFSETS[col], isOn);
-                break;
-            case ROW_MOD_TOP:
-                onModTopPad(col, isOn);
-                break;
-            case ROW_MOD_MID:
-                onModMidPad(col, isOn);
-                break;
-            case ROW_MOD_BOTTOM:
-                onModBottomPad(col, isOn);
-                break;
-            default:
-                break;
+            }
         }
     }
 
@@ -1072,30 +1212,13 @@ public class LaunchpadSeqExtension extends ControllerExtension {
 
     private void handleControl(final int cc, final boolean isOn) {
         // Page switching works from any page, regardless of what else is currently held.
-        if (cc == LpProtocol.CC_SESSION) {
-            if (isOn) {
-                reassertGridProtocol();
-                setPage(Page.SESSION);
-            }
-            return;
-        }
-        if (cc == LpProtocol.CC_DRUMS) {
-            if (isOn) {
-                setPage(Page.DRUMS);
-            }
-            return;
-        }
-        if (cc == LpProtocol.CC_KEYS) {
-            if (isOn) {
-                setPage(Page.KEYS);
-            }
-            return;
-        }
-        if (cc == LpProtocol.CC_USER) {
-            if (isOn) {
-                reassertGridProtocol();
-                setPage(Page.USER);
-            }
+        if (cc >= LpProtocol.CC_SESSION && cc <= LpProtocol.CC_USER) {
+            onPageButton(switch (cc) {
+                case LpProtocol.CC_SESSION -> Page.SESSION;
+                case LpProtocol.CC_DRUMS -> Page.DRUMS;
+                case LpProtocol.CC_KEYS -> Page.KEYS;
+                default -> Page.USER;
+            }, isOn);
             return;
         }
 
@@ -1126,12 +1249,35 @@ public class LaunchpadSeqExtension extends ControllerExtension {
             onViewButtonPress(VIEW_BUTTON_PAGE_1, isOn);
             return;
         }
-        if (cc == LpProtocol.modifierColumnCC(ROW_BLACK_KEYS)) {
-            onPianoModeButtonPress(PIANO_MODE_BUTTON_FIRST, isOn);
+        // CC39/29/19 are shared the same way rows 2-0 are (see onSharedRowPad): modifier-mode
+        // radio buttons while the modifier rows are showing, piano-mode buttons otherwise.
+        if (!modifierRowsActive() || !isOn) {
+            if (cc == LpProtocol.modifierColumnCC(ROW_BLACK_KEYS)) {
+                onPianoModeButtonPress(PIANO_MODE_BUTTON_FIRST, isOn);
+                return;
+            }
+            if (cc == LpProtocol.modifierColumnCC(ROW_WHITE_KEYS)) {
+                onPianoModeButtonPress(PIANO_MODE_BUTTON_SECOND, isOn);
+                return;
+            }
+            if (cc == LpProtocol.modifierColumnCC(ROW_MOD_BOTTOM)) {
+                return;
+            }
+        }
+        if (cc == LpProtocol.modifierColumnCC(ROW_STEPS_3)) {
+            shiftLeftHeld = isOn;
+            if (isOn) {
+                shiftNotes(-1);
+            }
+            getHost().requestFlush();
             return;
         }
-        if (cc == LpProtocol.modifierColumnCC(ROW_WHITE_KEYS)) {
-            onPianoModeButtonPress(PIANO_MODE_BUTTON_SECOND, isOn);
+        if (cc == LpProtocol.modifierColumnCC(ROW_STEPS_4)) {
+            shiftRightHeld = isOn;
+            if (isOn) {
+                shiftNotes(1);
+            }
+            getHost().requestFlush();
             return;
         }
         if (cc == LpProtocol.modifierColumnCC(ROW_CLIPS)) {
@@ -1162,53 +1308,110 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     }
 
     /**
-     * Re-sends the DAW-mode-enable and layout-select SysEx, and forces a full LED repaint. Called
-     * on every Session/User button press, regardless of whether that press actually changes
-     * currentPage - unlike setPage's own repaint, this can't be skipped just because the software
-     * page didn't change, since the physical button press itself is what needs correcting here.
-     *
-     * The physical User button is very likely Novation's "Custom Mode" (Bitwig's own bundled Mini
-     * MK3 script literally calls this LpMode.CUSTOM) - the same "Lighting Custom Mode" this class's
-     * doc-adjacent notes already warned changes the LED protocol entirely (RGB SysEx instead of
-     * Note-On palette, silently doing nothing under the other) - and the device's firmware seems to
-     * re-enter that mode on every physical press of Session/User, not just the first one that
-     * actually changes pages. Confirmed via hardware testing: pressing User a second time in a row
-     * (already on the User page, so a naive "only act on page change" guard would skip this) left
-     * the grid dark and leaking note messages to hardwareNoteInput's assigned track exactly like the
-     * original blank-User bug, until this was called unconditionally on every press instead of only
-     * on page transitions. Re-asserting our own known-good DAW-mode + layout-0 state pulls the
-     * device back out of whatever the firmware did autonomously - a defensive reset rather than a
-     * precise undo, since the exact Custom Mode entry/exit SysEx isn't documented anywhere available
-     * here.
-     *
-     * Does NOT attempt to also light CC95-98 (the page buttons themselves) - confirmed via hardware
-     * testing that the device simply won't accept writes to those four while its layout register
-     * reads 0 (Session), which this SysEx sets and which User's own grid protocol requires. Two
-     * earlier attempts to make that work (a delayed follow-up repaint, then a repeating heartbeat)
-     * were both treating it as a timing problem and were removed once a controlled test - extension
-     * fully disconnected, this exact SysEx sent manually, then CC95-98 sent directly - showed zero
-     * LED response under any circumstances. See flush()'s own comment for what this means in
-     * practice (the four buttons just always show the device's native Session indicator).
+     * Changes page when a page button is released, not when it's pressed, so the device sees both
+     * halves of the press in the same layout. Don't move this back to the press: switching mid-press
+     * left the User page dark every other time on real hardware. If no release arrives, switches
+     * anyway after a timeout.
      */
-    private void reassertGridProtocol() {
-        midiOut.sendSysex(LpProtocol.dawMode(true));
-        midiOut.sendSysex(LpProtocol.selectLayout(0));
+    private void onPageButton(final Page page, final boolean isOn) {
+        if (!isOn) {
+            pendingPage = null;
+            enterPage(page);
+            return;
+        }
+        pendingPage = page;
+        final int press = ++pagePressCount;
+        getHost().scheduleTask(() -> {
+            if (pendingPage != null && press == pagePressCount) {
+                pendingPage = null;
+                enterPage(page);
+            }
+        }, PAGE_RELEASE_TIMEOUT_MS);
+    }
+
+    /** Checks the device really is in Programmer mode while on the User page, and retries if not. */
+    private void onSysex(final String data) {
+        final String message = data.toLowerCase();
+        final int at = LpProtocol.LAYOUT_REPLY_PREFIX.length();
+        if (!message.startsWith(LpProtocol.LAYOUT_REPLY_PREFIX) || message.length() < at + 2) {
+            return;
+        }
+        final int layout = Integer.parseInt(message.substring(at, at + 2), 16);
+        if (currentPage != Page.USER || layout == LpProtocol.LAYOUT_PROGRAMMER || layoutRetries >= MAX_LAYOUT_RETRIES) {
+            return;
+        }
+        layoutRetries++;
+        selectProgrammerLayout();
+    }
+
+    /**
+     * Switches to a page and puts the device in the matching layout. Runs for every page-button press,
+     * even for the page we're already on: outside Programmer mode the firmware changes layout by
+     * itself on each press (User goes to its "Custom mode 3"), which needs correcting every time.
+     *
+     * User runs in Programmer mode because that's the only layout where the page-button LEDs
+     * (CC95-98) are ours: Novation's manual reserves them in Session layout, so there the User button
+     * can never light. The flip side is that the firmware does nothing on its own in Programmer mode,
+     * so leaving it for Drums/Keys means selecting their layouts here.
+     */
+    private void enterPage(final Page page) {
+        layoutRetries = 0;
+        final boolean leavingProgrammerMode = currentPage == Page.USER && page != Page.USER;
+        currentPage = page;
+        setHardwareNotesEnabled(page != Page.USER);
+        updateLauncherFeedback();
+        switch (page) {
+            case USER -> selectProgrammerLayout();
+            case SESSION -> {
+                midiOut.sendSysex(LpProtocol.dawMode(true));
+                midiOut.sendSysex(LpProtocol.selectLayout(LpProtocol.LAYOUT_SESSION));
+            }
+            case DRUMS -> {
+                if (leavingProgrammerMode) {
+                    midiOut.sendSysex(LpProtocol.selectLayout(LpProtocol.LAYOUT_DRUMS));
+                }
+            }
+            case KEYS -> {
+                if (leavingProgrammerMode) {
+                    midiOut.sendSysex(LpProtocol.selectLayout(LpProtocol.LAYOUT_KEYS));
+                }
+            }
+        }
+        repaintAll();
+    }
+
+    private void selectProgrammerLayout() {
+        midiOut.sendSysex(LpProtocol.selectLayout(LpProtocol.LAYOUT_PROGRAMMER));
+        getHost().scheduleTask(() -> {
+            if (currentPage == Page.USER) {
+                repaintAll();
+                midiOut.sendSysex(LpProtocol.queryLayout()); // answered in onSysex
+            }
+        }, USER_PAGE_REPAINT_DELAY_MS);
+    }
+
+    /** Forgets what was last sent, since a layout change makes that cache stale. */
+    private void repaintAll() {
         Arrays.fill(lastSentColor, -1);
         getHost().requestFlush();
     }
 
-    /** Switches the active top-row page, forcing a full LED repaint if the page actually changed -
-     * the lastSentColor cache would otherwise go stale on Drums/Keys pages (flush() sends nothing
-     * there, since the device's own firmware repaints those LEDs autonomously) and could skip
-     * re-sending cells on return whose cached colour happens to match even though the physical LED
-     * shows something else. */
-    private void setPage(final Page page) {
-        if (page == currentPage) {
-            return;
+    /** Lets notes on the MIDI port through to the assigned track (Drums/Keys), or filters them all
+     * out (User, where they're the sequencer's own pad presses). -1 = filtered. */
+    private void setHardwareNotesEnabled(final boolean enabled) {
+        final Object[] table = new Object[128];
+        for (int i = 0; i < table.length; i++) {
+            table[i] = enabled ? i : -1;
         }
-        currentPage = page;
-        Arrays.fill(lastSentColor, -1);
-        getHost().requestFlush();
+        hardwareNoteInput.setKeyTranslationTable(table);
+    }
+
+    /** Shows Bitwig's own framed rectangle around the 8x8 tracks/scenes the Session grid currently
+     * covers, only while the Session page is active - the other pages don't use that window. */
+    private void updateLauncherFeedback() {
+        final boolean show = currentPage == Page.SESSION;
+        sessionTrackBank.setShouldShowClipLauncherFeedback(show);
+        sessionSceneBank.setIndication(show);
     }
 
     /**
@@ -1331,17 +1534,22 @@ public class LaunchpadSeqExtension extends ControllerExtension {
                 final int newClipLength = viewOffset == STEP_COUNT ? LONG_CLIP_LENGTH_BEATS : NEW_CLIP_LENGTH_BEATS;
                 slot.createEmptyClip(newClipLength);
                 slot.select();
-                getHost().scheduleTask(() -> clip.setStepSize(STEP_SIZE_BEATS), 50);
+                getHost().scheduleTask(() -> {
+                    clip.setStepSize(STEP_SIZE_BEATS);
+                    shiftClip.setStepSize(STEP_SIZE_BEATS);
+                }, 50);
             }
-            // Reset the view to match whatever just got (re)loaded, once the retarget has settled -
-            // e.g. loading an already-32-step clip should show its second page. Delayed the same way
+            // Keep the view on whatever page the view buttons picked, once the retarget has settled -
+            // only falling back to page 1 if the (re)loaded clip has no second page at all. Pressing a
+            // clip pad (including just holding it for whole-clip editing) must not move the page by
+            // itself, or whole-clip edits would land on a page the user didn't pick. Delayed the same way
             // setStepSize above is, since reading clip state immediately after select()/createEmptyClip()
             // can still reflect the previous clip. Always refreshes the step/key mirror too, even if
             // the target page happens to match the page already shown - setViewOffset only does that
             // as a side effect of an actual page change, but this is a different clip's data now
             // regardless, so the mirror needs rebuilding either way.
             getHost().scheduleTask(() -> {
-                final int newOffset = clipLengthBeats > NEW_CLIP_LENGTH_BEATS ? STEP_COUNT : 0;
+                final int newOffset = clipLengthBeats > NEW_CLIP_LENGTH_BEATS ? viewOffset : 0;
                 if (newOffset == viewOffset) {
                     refreshVisibleSteps();
                     getHost().requestFlush();
@@ -1414,6 +1622,70 @@ public class LaunchpadSeqExtension extends ControllerExtension {
 
     /** Sets the clip's length (both play-stop and loop length) so it ends right after the given
      * step. Can be called repeatedly while CC89 is held to try different lengths. */
+    /**
+     * Moves notes one step left (direction -1) or right (+1), wrapping around: a note pushed off
+     * one end of the region comes back in at the other. The region is the range between the
+     * lowest and highest held step pads (inclusive) when two or more are held, otherwise the whole
+     * clip (capped at MAX_CLIP_STEPS). Only notes that start inside the region move; sustain
+     * passing through it from an earlier note doesn't count. Uses moveStep, so each note keeps all
+     * its own properties (velocity, chance, timbre, etc.).
+     *
+     * moveStep onto a cell that already holds a note isn't something we want to rely on, so moves
+     * are ordered per pitch such that every target is already empty (or just vacated) when its
+     * note arrives - see the loop below. The one case with no such order is a pitch whose every
+     * cell in the region is full; its positions wouldn't change anyway, so it's left alone.
+     */
+    private void shiftNotes(final int direction) {
+        final int start;
+        final int end;
+        if (heldSteps.size() >= 2) {
+            start = Collections.min(heldSteps) + viewOffset;
+            end = Collections.max(heldSteps) + viewOffset;
+            // The held steps were clearly used for this, not tapped - don't toggle them on release.
+            editedWhileHeld.addAll(heldSteps);
+        } else {
+            start = 0;
+            end = Math.min(MAX_CLIP_STEPS, (int) Math.round(clipLengthBeats / STEP_SIZE_BEATS)) - 1;
+        }
+        final int width = end - start + 1;
+        if (width < 2) {
+            return;
+        }
+        for (int y = 0; y < GRID_HEIGHT; y++) {
+            final Set<Integer> pending = new HashSet<>(); // note starts at this pitch not yet moved
+            for (int x = start; x <= end; x++) {
+                if (shiftClip.getStep(NOTE_CHANNEL, x, y).state() == NoteStep.State.NoteOn) {
+                    pending.add(x);
+                }
+            }
+            if (pending.isEmpty() || pending.size() == width) {
+                continue;
+            }
+            final Set<Integer> occupied = new HashSet<>(pending);
+            while (!pending.isEmpty()) {
+                Integer movable = null;
+                for (final int x : pending) {
+                    if (!occupied.contains(wrapStep(x + direction, start, width))) {
+                        movable = x;
+                        break;
+                    }
+                }
+                // Can't be null: pending isn't the full region, so some note has an empty target.
+                final int x = movable;
+                final int target = wrapStep(x + direction, start, width);
+                shiftClip.moveStep(NOTE_CHANNEL, x, y, target - x, 0);
+                pending.remove(x);
+                occupied.remove(x);
+                occupied.add(target);
+            }
+        }
+        getHost().requestFlush();
+    }
+
+    private static int wrapStep(final int x, final int start, final int width) {
+        return start + Math.floorMod(x - start, width);
+    }
+
     private void setClipLengthToStep(final int localX) {
         final double newLength = (localX + viewOffset + 1) * STEP_SIZE_BEATS;
         clip.getPlayStop().set(newLength);
@@ -1421,7 +1693,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     }
 
     private void onRecurrencePad(final int col) {
-        final List<int[]> targets = editTargetCells();
+        final List<NoteStep> targets = editTargetNotes();
         if (targets.isEmpty()) {
             return;
         }
@@ -1438,8 +1710,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
             enable = newMask != 0xFF;
             bulkRecurrenceEnabled = enable;
         }
-        for (final int[] cell : targets) {
-            final NoteStep note = clip.getStep(NOTE_CHANNEL, cell[0], cell[1]);
+        for (final NoteStep note : targets) {
             note.setRecurrence(RECURRENCE_LENGTH, newMask);
             note.setIsRecurrenceEnabled(enable);
         }
@@ -1448,14 +1719,13 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     }
 
     private void onChancePad(final int col) {
-        final List<int[]> targets = editTargetCells();
+        final List<NoteStep> targets = editTargetNotes();
         if (targets.isEmpty()) {
             return;
         }
         final double newChance = (col + 1) / (double) MODIFIER_LEVELS;
         final boolean enable = newChance < 1.0;
-        for (final int[] cell : targets) {
-            final NoteStep note = clip.getStep(NOTE_CHANNEL, cell[0], cell[1]);
+        for (final NoteStep note : targets) {
             note.setChance(newChance);
             note.setIsChanceEnabled(enable);
         }
@@ -1464,13 +1734,13 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     }
 
     private void onLengthPad(final int col) {
-        final List<int[]> targets = editTargetCells();
+        final List<NoteStep> targets = editTargetNotes();
         if (targets.isEmpty()) {
             return;
         }
         final double newLength = (col + 1) * STEP_SIZE_BEATS;
-        for (final int[] cell : targets) {
-            clip.getStep(NOTE_CHANNEL, cell[0], cell[1]).setDuration(newLength);
+        for (final NoteStep note : targets) {
+            note.setDuration(newLength);
         }
         markEdited();
         getHost().requestFlush();
@@ -1496,7 +1766,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
      * the way.
      */
     private void applyTimbreFromHeldCols() {
-        final List<int[]> targets = editTargetCells();
+        final List<NoteStep> targets = editTargetNotes();
         if (targets.isEmpty()) {
             return;
         }
@@ -1505,8 +1775,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
             return;
         }
         final double newTimbre = uiValue / 100.0;
-        for (final int[] cell : targets) {
-            clip.getStep(NOTE_CHANNEL, cell[0], cell[1]).setTimbre(newTimbre);
+        for (final NoteStep note : targets) {
+            note.setTimbre(newTimbre);
         }
         markEdited();
         getHost().requestFlush();
@@ -1561,7 +1831,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     }
 
     private void applyPressureFromHeldCols() {
-        final List<int[]> targets = editTargetCells();
+        final List<NoteStep> targets = editTargetNotes();
         if (targets.isEmpty()) {
             return;
         }
@@ -1583,8 +1853,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         if (newPressure == null) {
             return;
         }
-        for (final int[] cell : targets) {
-            clip.getStep(NOTE_CHANNEL, cell[0], cell[1]).setPressure(newPressure);
+        for (final NoteStep note : targets) {
+            note.setPressure(newPressure);
         }
         markEdited();
         getHost().requestFlush();
@@ -1613,7 +1883,7 @@ public class LaunchpadSeqExtension extends ControllerExtension {
     }
 
     private void applyVelocityFromHeldCols() {
-        final List<int[]> targets = editTargetCells();
+        final List<NoteStep> targets = editTargetNotes();
         if (targets.isEmpty()) {
             return;
         }
@@ -1621,8 +1891,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         if (newVelocity == null) {
             return;
         }
-        for (final int[] cell : targets) {
-            clip.getStep(NOTE_CHANNEL, cell[0], cell[1]).setVelocity(newVelocity);
+        for (final NoteStep note : targets) {
+            note.setVelocity(newVelocity);
         }
         markEdited();
         getHost().requestFlush();
@@ -1635,8 +1905,8 @@ public class LaunchpadSeqExtension extends ControllerExtension {
         if (isOn) {
             heldPianoKeys.add(y);
             lastPitch = y;
-        } else {
-            heldPianoKeys.remove(y);
+        } else if (!heldPianoKeys.remove(y)) {
+            return; // release of a pad pressed while it was a modifier pad - see onSharedRowPad
         }
 
         if (pianoMode == PIANO_MODE_HOLD) {
